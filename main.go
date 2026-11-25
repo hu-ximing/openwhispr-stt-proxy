@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -68,6 +70,7 @@ type Config struct {
 	OpenRouterSTTURL   string
 	OpenRouterAPIKey   string
 	MAITranscribeStyle string
+	FFmpegPath         string
 }
 
 func findEnvFile() string {
@@ -184,6 +187,7 @@ func loadConfigWithDotEnv(envPath string) Config {
 		OpenRouterSTTURL:   strOrDefault("OPENROUTER_STT_URL", defaultOpenRouterURL),
 		OpenRouterAPIKey:   strOrDefault("OPENROUTER_API_KEY", ""),
 		MAITranscribeStyle: strOrDefault("MAI_TRANSCRIBE_STYLE", "clean"),
+		FFmpegPath:         strOrDefault("FFMPEG_PATH", ""),
 	}
 }
 
@@ -305,12 +309,88 @@ func detectAudioFormat(filename, contentType string) string {
 	}
 }
 
+func resolveFFmpegPath(configured string) string {
+	if configured != "" {
+		return configured
+	}
+	if p, err := exec.LookPath("ffmpeg"); err == nil {
+		return p
+	}
+	// macOS launchd runs with a minimal PATH that excludes Homebrew directories.
+	for _, candidate := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func transcodeToWAV(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error) {
+	bin := resolveFFmpegPath(ffmpegPath)
+	if bin == "" {
+		return nil, errors.New("ffmpeg binary not found")
+	}
+
+	tmpDir, err := os.MkdirTemp("", "openwhispr-wav-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	ext := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(inputFormat)), ".")
+	if ext == "" {
+		ext = "bin"
+	}
+	inPath := filepath.Join(tmpDir, "input."+ext)
+	outPath := filepath.Join(tmpDir, "output.wav")
+
+	if err := os.WriteFile(inPath, audioBytes, 0o600); err != nil {
+		return nil, fmt.Errorf("write temp input: %w", err)
+	}
+
+	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(
+		cmdCtx,
+		bin,
+		"-hide_banner",
+		"-loglevel", "error",
+		"-y",
+		"-i", inPath,
+		"-ac", "1",
+		"-ar", "16000",
+		"-c:a", "pcm_s16le",
+		"-f", "wav",
+		outPath,
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return nil, fmt.Errorf("ffmpeg failed: %w (%s)", err, msg)
+		}
+		return nil, fmt.Errorf("ffmpeg failed: %w", err)
+	}
+
+	wavBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		return nil, fmt.Errorf("read transcoded wav: %w", err)
+	}
+	if len(wavBytes) == 0 {
+		return nil, errors.New("ffmpeg produced empty wav output")
+	}
+	return wavBytes, nil
+}
+
 type Proxy struct {
 	mu          sync.RWMutex
 	cfg         Config
 	envPath     string
 	envModTime  time.Time
 	client      *http.Client
+	toWAV       func(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error)
 }
 
 func newProxy(cfg Config, transport http.RoundTripper) *Proxy {
@@ -318,7 +398,7 @@ func newProxy(cfg Config, transport http.RoundTripper) *Proxy {
 		Timeout:   defaultUpstreamTimeout,
 		Transport: transport,
 	}
-	return &Proxy{cfg: cfg, client: client}
+	return &Proxy{cfg: cfg, client: client, toWAV: transcodeToWAV}
 }
 
 func newProxyWithEnvFile(envPath string, transport http.RoundTripper) *Proxy {
@@ -628,18 +708,41 @@ func (p *Proxy) forwardOpenRouter(
 	apiKey string,
 	req transcriptionRequest,
 ) (transcriptionResult, int, string, error) {
+	lowerModel := strings.ToLower(req.model)
+	audioBytes := req.audioBytes
+	audioFormat := detectAudioFormat(req.filename, req.contentType)
+
+	// Azure MAI-Transcribe rejects Chromium WebM/Opus (which OpenWhispr sends when retrying
+	// failed recordings from history). Convert any non-WAV audio to 16kHz mono PCM WAV first.
+	if strings.HasPrefix(lowerModel, "microsoft/mai-transcribe") && audioFormat != "wav" && p.toWAV != nil {
+		started := time.Now()
+		wavBytes, err := p.toWAV(r.Context(), cfg.FFmpegPath, audioBytes, audioFormat)
+		if err != nil {
+			log.Printf(
+				"WARN WAV transcode failed for %s (%s, %d bytes), falling back to original: %v",
+				req.model, audioFormat, len(audioBytes), err,
+			)
+		} else {
+			log.Printf(
+				"Transcoded audio for %s: %s (%d bytes) -> wav (%d bytes) in %dms",
+				req.model, audioFormat, len(audioBytes), len(wavBytes), time.Since(started).Milliseconds(),
+			)
+			audioBytes = wavBytes
+			audioFormat = "wav"
+		}
+	}
+
 	payload := map[string]any{
 		"model": req.model,
 		"input_audio": map[string]string{
-			"data":   base64.StdEncoding.EncodeToString(req.audioBytes),
-			"format": detectAudioFormat(req.filename, req.contentType),
+			"data":   base64.StdEncoding.EncodeToString(audioBytes),
+			"format": audioFormat,
 		},
 	}
 
 	// Model-specific tuning on OpenRouter:
 	// - microsoft/mai-transcribe-2 uses provider.options.azure for phraseList & transcribeStyle.
 	// - elevenlabs/* on OpenRouter accepts top-level keyterms.
-	lowerModel := strings.ToLower(req.model)
 	if strings.HasPrefix(lowerModel, "microsoft/mai-transcribe") {
 		azureOpts := map[string]any{}
 		if len(req.keyterms) > 0 {

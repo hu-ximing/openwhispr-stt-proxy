@@ -14,7 +14,9 @@
 
 2. **OpenRouter**（模型名含 `/`，或别名 `mai` → `microsoft/mai-transcribe-2`）
    - 转为 OpenRouter `/api/v1/audio/transcriptions` JSON + base64 `input_audio`
-   - 当模型为 `microsoft/mai-transcribe-2`（或 `mai`）时，自动把 `prompt` 映射到 `provider.options.azure.phraseList.phrases`，并设置 `transcribeStyle="clean"`（弥补 OpenWhispr 原生 OpenRouter 通道不发词典的限制）
+   - 当模型为 `microsoft/mai-transcribe-2`（或 `mai`）时：
+     - 自动把 `prompt` 映射到 `provider.options.azure.phraseList.phrases`，并设置 `transcribeStyle="clean"`（弥补 OpenWhispr 原生 OpenRouter 通道不发词典的限制）
+     - 收到非 WAV 音频（如 OpenWhispr 重试历史失败录音时发出的 `audio/webm`）时，自动调用本地 `ffmpeg` 转码为 16kHz 单声道 PCM WAV 再上传
 
 ## 编译与运行
 

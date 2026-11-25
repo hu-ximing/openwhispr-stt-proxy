@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -304,5 +305,78 @@ func TestModelAliasMaiRoutesToOpenRouterSelfHostedMode(t *testing.T) {
 		t.Fatalf("model = %v, want microsoft/mai-transcribe-2", capturedModel)
 	}
 }
+
+func TestOpenRouterMAIAutoTranscodesWebMToWAV(t *testing.T) {
+	ffmpegBin := resolveFFmpegPath("")
+	if ffmpegBin == "" {
+		t.Skip("ffmpeg not installed")
+	}
+
+	// Generate a tiny real WebM/Opus audio sample via ffmpeg.
+	tmpWebM := filepath.Join(t.TempDir(), "sample.webm")
+	genCmd := exec.Command(
+		ffmpegBin,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=440:duration=0.2",
+		"-c:a", "libopus",
+		tmpWebM,
+	)
+	if out, err := genCmd.CombinedOutput(); err != nil {
+		t.Fatalf("generate test webm failed: %v (%s)", err, string(out))
+	}
+	webmBytes, err := os.ReadFile(tmpWebM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var capturedFormat string
+	var capturedAudio []byte
+
+	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var payload map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		inputAudio := payload["input_audio"].(map[string]any)
+		capturedFormat = inputAudio["format"].(string)
+		capturedAudio, err = base64.StdEncoding.DecodeString(inputAudio["data"].(string))
+		if err != nil {
+			t.Fatalf("decode base64 wav: %v", err)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"text":"transcoded ok"}`)),
+		}, nil
+	})
+
+	cfg := testConfig()
+	cfg.OpenRouterAPIKey = "sk-or-v1-test"
+	p := newProxy(cfg, transport)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	fw, _ := w.CreateFormFile("file", "retry.webm")
+	_, _ = fw.Write(webmBytes)
+	_ = w.WriteField("model", "mai")
+	_ = w.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", &body)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	rec := httptest.NewRecorder()
+	p.routes().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if capturedFormat != "wav" {
+		t.Fatalf("format = %q, want wav", capturedFormat)
+	}
+	if len(capturedAudio) < 44 || string(capturedAudio[:4]) != "RIFF" || string(capturedAudio[8:12]) != "WAVE" {
+		t.Fatalf("transcoded output is not a valid RIFF/WAVE header (len=%d)", len(capturedAudio))
+	}
+}
+
 
 
