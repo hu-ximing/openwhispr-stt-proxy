@@ -40,8 +40,23 @@ go build -o openwhispr-stt-proxy .
 ./openwhispr-stt-proxy
 ```
 
-如果已通过 macOS `launchd` 托管开机自启，重新 `go build` 后重启服务即可生效：
+### macOS 开机自启（`launchd`）
+
+在新 macOS 上克隆项目后，直接运行脚本即可自动编译、生成 `~/Library/LaunchAgents/com.openwhispr.stt-proxy.plist` 并注册启动服务（路径按当前项目目录和用户目录自动生成）：
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/com.openwhispr.stt-proxy
+./install-launchd.sh
+```
+
+常用操作：
+
+```bash
+# 更新代码后重新编译并重启服务
+./install-launchd.sh
+# 或手动编译后仅重启服务
+go build -o openwhispr-stt-proxy . && launchctl kickstart -k gui/$(id -u)/com.openwhispr.stt-proxy
+# 预览将生成的 plist（不修改系统）
+./install-launchd.sh --dry-run
+# 停止并卸载开机自启
+./install-launchd.sh --uninstall
 ```
