@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -298,5 +299,46 @@ func TestUpstreamRedirectIsRefused(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("redirect was followed: calls = %d, want 1", calls)
+	}
+}
+
+func TestLogKeytermsIfChanged(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
+
+	p := newProxy(testConfig(), nil)
+
+	// Initial empty keyterms does not log.
+	p.logKeytermsIfChanged(nil)
+	if buf.Len() != 0 {
+		t.Fatalf("expected no log for initial empty keyterms, got %q", buf.String())
+	}
+
+	// First non-empty set logs full list.
+	p.logKeytermsIfChanged([]string{"OpenWhispr", "List String", "Acme"})
+	if !strings.Contains(buf.String(), "Keyterms updated (3): [OpenWhispr, List String, Acme]") {
+		t.Fatalf("unexpected log: %q", buf.String())
+	}
+
+	// Identical keyterms does not log again.
+	buf.Reset()
+	p.logKeytermsIfChanged([]string{"OpenWhispr", "List String", "Acme"})
+	if buf.Len() != 0 {
+		t.Fatalf("expected no log for unchanged keyterms, got %q", buf.String())
+	}
+
+	// Modified keyterms logs full updated list.
+	p.logKeytermsIfChanged([]string{"OpenWhispr", "Kubernetes"})
+	if !strings.Contains(buf.String(), "Keyterms updated (2): [OpenWhispr, Kubernetes]") {
+		t.Fatalf("unexpected log: %q", buf.String())
+	}
+
+	// Clearing keyterms logs empty list.
+	buf.Reset()
+	p.logKeytermsIfChanged(nil)
+	if !strings.Contains(buf.String(), "Keyterms updated (0): []") {
+		t.Fatalf("unexpected log: %q", buf.String())
 	}
 }

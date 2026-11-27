@@ -16,12 +16,14 @@ import (
 )
 
 type Proxy struct {
-	mu         sync.RWMutex
-	cfg        Config
-	envPath    string
-	envModTime time.Time
-	client     *http.Client
-	toWAV      func(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error)
+	mu           sync.RWMutex
+	cfg          Config
+	envPath      string
+	envModTime   time.Time
+	keytermsMu   sync.Mutex
+	lastKeyterms string
+	client       *http.Client
+	toWAV        func(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error)
 }
 
 type transcriptionRequest struct {
@@ -87,6 +89,19 @@ func (p *Proxy) currentConfig() Config {
 		log.Printf("Reloaded config from %s", envPath)
 	}
 	return p.cfg
+}
+
+func (p *Proxy) logKeytermsIfChanged(keyterms []string) {
+	sig := strings.Join(keyterms, "\x00")
+	p.keytermsMu.Lock()
+	if sig == p.lastKeyterms {
+		p.keytermsMu.Unlock()
+		return
+	}
+	p.lastKeyterms = sig
+	p.keytermsMu.Unlock()
+
+	log.Printf("Keyterms updated (%d): [%s]", len(keyterms), strings.Join(keyterms, ", "))
 }
 
 func (p *Proxy) routes() http.Handler {
@@ -193,14 +208,11 @@ func (p *Proxy) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		temperature:    strings.TrimSpace(r.FormValue("temperature")),
 	}
 
-	preview := strings.Join(keyterms[:min(len(keyterms), 8)], ", ")
-	if len(keyterms) > 8 {
-		preview += fmt.Sprintf(", ... (+%d more)", len(keyterms)-8)
-	}
 	log.Printf(
-		"POST %s | provider=%s | model=%s | audio=%d bytes (%s) | keyterms=%d [%s]",
-		r.URL.Path, provider, model, len(audioBytes), contentType, len(keyterms), preview,
+		"POST %s | provider=%s | model=%s | audio=%d bytes (%s) | keyterms=%d",
+		r.URL.Path, provider, model, len(audioBytes), contentType, len(keyterms),
 	)
+	p.logKeytermsIfChanged(keyterms)
 
 	started := time.Now()
 	var (
