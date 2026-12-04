@@ -20,8 +20,9 @@ func (p *Proxy) forwardOpenRouter(
 	audioBytes := req.audioBytes
 	audioFormat := detectAudioFormat(req.filename, req.contentType)
 
-	// Azure MAI-Transcribe rejects Chromium WebM/Opus (which OpenWhispr sends when retrying
-	// failed recordings from history). Convert any non-WAV audio to 16kHz mono PCM WAV first.
+	// Azure MAI-Transcribe only accepts WAV/MP3/FLAC and rejects Chromium WebM/Opus
+	// (which OpenWhispr sends in self-hosted mode and on history retries).
+	// Convert any non-WAV audio to 16kHz mono PCM WAV first.
 	if strings.HasPrefix(lowerModel, "microsoft/mai-transcribe") && audioFormat != "wav" && p.toWAV != nil {
 		started := time.Now()
 		wavBytes, err := p.toWAV(r.Context(), cfg.FFmpegPath, audioBytes, audioFormat)

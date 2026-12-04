@@ -89,6 +89,8 @@ render_plist() {
         </array>
         <key>WorkingDirectory</key>
         <string>${dir_xml}</string>
+        <key>ProcessType</key>
+        <string>Interactive</string>
         <key>RunAtLoad</key>
         <true />
         <key>KeepAlive</key>
@@ -167,6 +169,12 @@ echo "已写入 ${PLIST_PATH}"
 
 # 4. 重新加载 launchd 服务
 launchctl bootout "$SERVICE" 2>/dev/null || launchctl bootout "$DOMAIN" "$PLIST_PATH" 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if ! launchctl print "$SERVICE" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
 launchctl enable "$SERVICE" 2>/dev/null || true
 launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
 

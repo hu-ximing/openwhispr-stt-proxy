@@ -33,6 +33,11 @@ func testConfig() Config {
 		ElevenLabsMaxKeyterms:    defaultElevenLabsMaxTerms,
 		OpenRouterSTTURL:         defaultOpenRouterURL,
 		MAITranscribeStyle:       "clean",
+		Qwen3ASRDir:              "/tmp/qwen3-asr-test",
+		Qwen3ASRModel:            defaultQwen3ASRModel,
+		Qwen3ASRMaxKeyterms:      defaultQwen3ASRMaxTerms,
+		Qwen3ASRIdleTimeout:      defaultQwen3ASRIdleTimeout,
+		Qwen3ASRTimeout:          defaultQwen3ASRTimeout,
 	}
 }
 
@@ -63,8 +68,17 @@ func TestModelsEndpoint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "scribe_v3") || !strings.Contains(rec.Body.String(), "microsoft/mai-transcribe-2") {
-		t.Fatalf("unexpected models body: %s", rec.Body.String())
+	body := rec.Body.String()
+	if !strings.Contains(body, "scribe_v3") ||
+		!strings.Contains(body, "microsoft/mai-transcribe-2") {
+		t.Fatalf("unexpected models body: %s", body)
+	}
+	hasQwen3 := strings.Contains(body, `"id":"qwen3"`) && strings.Contains(body, `"id":"qwen3-asr"`)
+	if qwen3PlatformSupported() && !hasQwen3 {
+		t.Fatalf("expected qwen3 models on supported platform, got: %s", body)
+	}
+	if !qwen3PlatformSupported() && hasQwen3 {
+		t.Fatalf("unexpected qwen3 models on unsupported platform: %s", body)
 	}
 }
 

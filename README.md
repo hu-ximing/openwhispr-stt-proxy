@@ -1,14 +1,15 @@
 # openwhispr-stt-proxy
 
-零第三方依赖的 Go 本地语音转写代理，将 OpenWhispr 的「自托管 / 自定义（OpenAI 兼容）」请求按模型名自动路由并转换协议，方便对比 **ElevenLabs** 与 **OpenRouter** 上的不同 STT 模型。
+零第三方依赖的 Go 本地语音转写代理，将 OpenWhispr 的「自托管 / 自定义（OpenAI 兼容）」请求按模型名自动路由并转换协议，方便对比 **ElevenLabs**、**OpenRouter** 与本地 **Qwen3-ASR (Apple Silicon MLX)** 等不同 STT 模型。
 
 ## 代码结构
 
-- `main.go`：HTTP 路由、热加载配置、鉴权（`.env` 优先，请求头兜底）与通用响应编解码（禁止上游重定向泄漏 Key）
-- `config.go`：环境变量与 `.env` 解析、模型别名（`mai` → `microsoft/mai-transcribe-2`）
+- `main.go`：HTTP 路由、热加载配置、鉴权（`.env` 优先，请求头兜底；本地 Qwen3-ASR 无需 Key）与通用响应编解码（禁止上游重定向泄漏 Key）
+- `config.go`：环境变量与 `.env` 解析、模型别名（`mai` → `microsoft/mai-transcribe-2`，`qwen3` / `qwen3-asr-1.7b` → `qwen3-asr`）
 - `keyterms.go`：共用词典 `prompt` 清洗（剥离中文繁简偏置前缀、去除控制字符、将 `< > { } [ ] \` 转为空格并合并空白、50 字符 / 5 词限制与去重）
 - `elevenlabs.go`：ElevenLabs Scribe 适配器（`timestamps_granularity=none`、`audio_too_short` 与 `[pause]` 统一归一化为空静音响应，其余错误原样透传）
 - `openrouter.go`：OpenRouter 适配器（`microsoft/mai-transcribe-2` `phraseList` + `transcribeStyle`，`elevenlabs/*` 沿用 ElevenLabs 词数上限）
+- `qwen3.go` / `qwen3_worker.py`：本地 Apple Silicon MLX Qwen3-ASR 适配器与内嵌常驻 Python worker（按需懒加载 + 空闲自动卸载）
 - `audio.go`：音频格式识别与 `ffmpeg` 16kHz 单声道 WAV 自动转码
 
 ## 自动路由规则
@@ -27,8 +28,16 @@
    - 转为 OpenRouter `/api/v1/audio/transcriptions` JSON + base64 `input_audio`
    - 当模型为 `microsoft/mai-transcribe-2`（或 `mai`）时：
      - 自动把清洗后的 `prompt` 映射到 `provider.options.azure.phraseList.phrases`（默认上限 500 词），并设置 `transcribeStyle="clean"`
-     - 收到非 WAV 音频（如 OpenWhispr 重试历史失败录音时发出的 `audio/webm`）时，自动调用本地 `ffmpeg` 转码为 16kHz 单声道 PCM WAV 再上传
+     - 收到非 WAV 音频（如 OpenWhispr 在自托管模式或历史重新转录时发出的 `audio/webm;codecs=opus` / `audio/webm`）时，自动调用本地 `ffmpeg` 转码为 16kHz 单声道 PCM WAV 再上传
    - 当模型为 `elevenlabs/*` 时，沿用 `ELEVENLABS_MAX_KEYTERMS`（默认 100 词）上限并传入顶层 `keyterms`
+
+3. **本地 Qwen3-ASR (MLX)**（模型名为 `qwen3-asr`、别名 `qwen3` / `qwen3-asr-1.7b`，或 `qwen3-asr-0.6b`、`mlx-community/Qwen3-ASR-*`）
+   - 完全本地离线推理，**无需 API Key**
+   - 默认使用 `mlx-community/Qwen3-ASR-1.7B-8bit`（原生支持 MLX 8-bit 量化与 `bf16` 权重），运行于 `~/.gemini/antigravity/scratch/qwen3-asr` 内的 `.venv`、`models/` 与 `hf_cache`（可在 `.env` 中通过 `QWEN3_ASR_DIR` / `QWEN3_ASR_MODEL` 覆盖）
+   - **按需懒加载 + 空闲自动卸载**：首次请求时启动内嵌常驻 Python worker，后续请求直接复用已加载权重；默认空闲 `10m`（`QWEN3_ASR_IDLE_TIMEOUT`）后自动退出释放内存（填 `0` 可常驻不卸载）；单次转写超时默认 `60s`（`QWEN3_ASR_TIMEOUT`），超时自动中止并重置 worker 防止客户端卡死
+   - `install-launchd.sh` 生成的 LaunchAgent 已启用 `ProcessType=Interactive`，避免 macOS 后台 daemon 策略对 MLX Metal GPU 降频节流
+   - 收到非 WAV 音频（如 WebM/Opus）时自动通过本地 `ffmpeg` 转为 16kHz 单声道 PCM WAV；`< 100ms` 音频返回空转写
+   - 自动将清洗后的 `prompt` 转为 Qwen3-ASR 系统提示词 `Vocabulary: ...`（默认上限 `QWEN3_ASR_MAX_KEYTERMS=100`）；语言默认自动检测（可在 `.env` 中通过 `QWEN3_ASR_LANGUAGE` 指定，如 `zh`）
 
 ## 编译与运行
 

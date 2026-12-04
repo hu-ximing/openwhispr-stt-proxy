@@ -18,12 +18,18 @@ const (
 	defaultElevenLabsMaxTerms   = 100 // ElevenLabs accepts up to 1000, but >100 bills a 20s minimum per request.
 	defaultOpenRouterURL        = "https://openrouter.ai/api/v1/audio/transcriptions"
 	defaultOpenRouterMaxTerms   = 500
+	defaultQwen3ASRModel        = "mlx-community/Qwen3-ASR-1.7B-8bit"
+	defaultQwen3ASRMaxTerms     = 100
+	defaultQwen3ASRIdleTimeout  = 10 * time.Minute
+	defaultQwen3ASRTimeout      = 60 * time.Second
 	defaultMaxUploadMemory      = 64 << 20 // 64 MiB
 	defaultUpstreamTimeout      = 120 * time.Second
 )
 
 var modelAliases = map[string]string{
-	"mai": "microsoft/mai-transcribe-2",
+	"mai":            "microsoft/mai-transcribe-2",
+	"qwen3":          "qwen3-asr",
+	"qwen3-asr-1.7b": "qwen3-asr",
 }
 
 func resolveModelAlias(model string) string {
@@ -50,6 +56,39 @@ type Config struct {
 	OpenRouterAPIKey   string
 	MAITranscribeStyle string
 	FFmpegPath         string
+
+	Qwen3ASRDir         string
+	Qwen3ASRModel       string
+	Qwen3ASRLanguage    string
+	Qwen3ASRMaxKeyterms int
+	Qwen3ASRIdleTimeout time.Duration
+	Qwen3ASRTimeout     time.Duration
+}
+
+func defaultQwen3ASRDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity", "scratch", "qwen3-asr")
+}
+
+func expandHomePath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "~") {
+		return trimmed
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return trimmed
+	}
+	if trimmed == "~" {
+		return home
+	}
+	if strings.HasPrefix(trimmed, "~/") {
+		return filepath.Join(home, trimmed[2:])
+	}
+	return trimmed
 }
 
 func findEnvFile() string {
@@ -169,6 +208,26 @@ func loadConfigWithDotEnv(envPath string) Config {
 		return n
 	}
 
+	durationOrDefault := func(key string, fallback time.Duration) time.Duration {
+		val, ok := lookup(key)
+		if !ok || val == "" {
+			return fallback
+		}
+		if d, err := time.ParseDuration(val); err == nil {
+			if d < 0 {
+				return 0
+			}
+			return d
+		}
+		if secs, err := strconv.Atoi(val); err == nil {
+			if secs <= 0 {
+				return 0
+			}
+			return time.Duration(secs) * time.Second
+		}
+		return fallback
+	}
+
 	languageCode := optStrOrDefault("ELEVENLABS_LANGUAGE_CODE", "")
 	var secondaryLangs []string
 	if rawSec, ok := lookup("ELEVENLABS_SECONDARY_LANGUAGE_CODES"); ok {
@@ -198,5 +257,12 @@ func loadConfigWithDotEnv(envPath string) Config {
 		OpenRouterAPIKey:   optStrOrDefault("OPENROUTER_API_KEY", ""),
 		MAITranscribeStyle: optStrOrDefault("MAI_TRANSCRIBE_STYLE", "clean"),
 		FFmpegPath:         optStrOrDefault("FFMPEG_PATH", ""),
+
+		Qwen3ASRDir:         expandHomePath(strOrDefault("QWEN3_ASR_DIR", defaultQwen3ASRDir())),
+		Qwen3ASRModel:       strOrDefault("QWEN3_ASR_MODEL", defaultQwen3ASRModel),
+		Qwen3ASRLanguage:    optStrOrDefault("QWEN3_ASR_LANGUAGE", ""),
+		Qwen3ASRMaxKeyterms: intOrDefault("QWEN3_ASR_MAX_KEYTERMS", defaultQwen3ASRMaxTerms, 0, 500),
+		Qwen3ASRIdleTimeout: durationOrDefault("QWEN3_ASR_IDLE_TIMEOUT", defaultQwen3ASRIdleTimeout),
+		Qwen3ASRTimeout:     durationOrDefault("QWEN3_ASR_TIMEOUT", defaultQwen3ASRTimeout),
 	}
 }

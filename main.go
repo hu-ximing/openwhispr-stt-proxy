@@ -9,8 +9,10 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 )
@@ -24,6 +26,7 @@ type Proxy struct {
 	lastKeyterms string
 	client       *http.Client
 	toWAV        func(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error)
+	qwen3        *qwen3WorkerManager
 }
 
 type transcriptionRequest struct {
@@ -32,6 +35,7 @@ type transcriptionRequest struct {
 	filename       string
 	contentType    string
 	keyterms       []string
+	language       string
 	responseFormat string
 	temperature    string
 }
@@ -52,7 +56,18 @@ func newProxy(cfg Config, transport http.RoundTripper) *Proxy {
 			return errors.New("upstream redirect refused")
 		},
 	}
-	return &Proxy{cfg: cfg, client: client, toWAV: transcodeToWAV}
+	return &Proxy{
+		cfg:    cfg,
+		client: client,
+		toWAV:  transcodeToWAV,
+		qwen3:  newQwen3WorkerManager(),
+	}
+}
+
+func (p *Proxy) Close() {
+	if p.qwen3 != nil {
+		p.qwen3.Close()
+	}
 }
 
 func newProxyWithEnvFile(envPath string, transport http.RoundTripper) *Proxy {
@@ -119,14 +134,24 @@ func (p *Proxy) handleHealth(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (p *Proxy) handleModels(w http.ResponseWriter, _ *http.Request) {
+	models := []map[string]string{
+		{"id": "scribe_v3", "object": "model", "owned_by": "elevenlabs"},
+		{"id": "scribe_v2", "object": "model", "owned_by": "elevenlabs"},
+		{"id": "mai", "object": "model", "owned_by": "openrouter"},
+		{"id": "microsoft/mai-transcribe-2", "object": "model", "owned_by": "openrouter"},
+	}
+	if qwen3PlatformSupported() {
+		models = append(models,
+			map[string]string{"id": "qwen3", "object": "model", "owned_by": "local"},
+			map[string]string{"id": "qwen3-asr", "object": "model", "owned_by": "local"},
+			map[string]string{"id": "qwen3-asr-1.7b", "object": "model", "owned_by": "local"},
+			map[string]string{"id": "qwen3-asr-0.6b", "object": "model", "owned_by": "local"},
+			map[string]string{"id": "mlx-community/Qwen3-ASR-1.7B-8bit", "object": "model", "owned_by": "local"},
+		)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"object": "list",
-		"data": []map[string]string{
-			{"id": "scribe_v3", "object": "model", "owned_by": "elevenlabs"},
-			{"id": "scribe_v2", "object": "model", "owned_by": "elevenlabs"},
-			{"id": "mai", "object": "model", "owned_by": "openrouter"},
-			{"id": "microsoft/mai-transcribe-2", "object": "model", "owned_by": "openrouter"},
-		},
+		"data":   models,
 	})
 }
 
@@ -169,7 +194,7 @@ func (p *Proxy) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 	reqKey := extractBearerOrHeaderKey(r)
 	provider := selectProvider(model)
 	apiKey := resolveAPIKey(provider, reqKey, cfg)
-	if apiKey == "" {
+	if provider != "qwen3" && apiKey == "" {
 		writeOpenAIError(w, http.StatusUnauthorized, fmt.Sprintf("Missing API key for provider %s.", provider))
 		return
 	}
@@ -188,8 +213,13 @@ func (p *Proxy) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		extraKeywords = r.MultipartForm.Value["keywords[]"]
 	}
 	maxTerms := cfg.ElevenLabsMaxKeyterms
-	if provider == "openrouter" && !strings.HasPrefix(strings.ToLower(model), "elevenlabs/") {
-		maxTerms = defaultOpenRouterMaxTerms
+	switch provider {
+	case "openrouter":
+		if !strings.HasPrefix(strings.ToLower(model), "elevenlabs/") {
+			maxTerms = defaultOpenRouterMaxTerms
+		}
+	case "qwen3":
+		maxTerms = cfg.Qwen3ASRMaxKeyterms
 	}
 	keyterms := parsePromptToKeyterms(r.FormValue("prompt"), extraKeywords, maxTerms)
 
@@ -204,6 +234,7 @@ func (p *Proxy) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		filename:       filename,
 		contentType:    contentType,
 		keyterms:       keyterms,
+		language:       strings.TrimSpace(r.FormValue("language")),
 		responseFormat: responseFormat,
 		temperature:    strings.TrimSpace(r.FormValue("temperature")),
 	}
@@ -220,9 +251,12 @@ func (p *Proxy) handleTranscribe(w http.ResponseWriter, r *http.Request) {
 		upstreamSC  int
 		upstreamErr string
 	)
-	if provider == "openrouter" {
+	switch provider {
+	case "openrouter":
 		res, upstreamSC, upstreamErr, err = p.forwardOpenRouter(r, cfg, apiKey, req)
-	} else {
+	case "qwen3":
+		res, upstreamSC, upstreamErr, err = p.forwardQwen3(r, cfg, req)
+	default:
 		res, upstreamSC, upstreamErr, err = p.forwardElevenLabs(r, cfg, apiKey, req)
 	}
 
@@ -300,6 +334,12 @@ func extractBearerOrHeaderKey(r *http.Request) string {
 }
 
 func selectProvider(model string) string {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if lower == "qwen3-asr" ||
+		strings.HasPrefix(lower, "qwen3-asr-") ||
+		strings.HasPrefix(lower, "mlx-community/qwen3-asr") {
+		return "qwen3"
+	}
 	if strings.Contains(model, "/") {
 		return "openrouter"
 	}
@@ -308,6 +348,8 @@ func selectProvider(model string) string {
 
 func resolveAPIKey(provider, reqKey string, cfg Config) string {
 	switch provider {
+	case "qwen3":
+		return ""
 	case "openrouter":
 		if cfg.OpenRouterAPIKey != "" {
 			return cfg.OpenRouterAPIKey
@@ -364,10 +406,16 @@ func escapeQuotes(s string) string {
 func main() {
 	envPath := findEnvFile()
 	proxy := newProxyWithEnvFile(envPath, nil)
+	defer proxy.Close()
 	cfg := proxy.currentConfig()
 
+	qwen3Summary := ""
+	if qwen3PlatformSupported() {
+		qwen3Summary = fmt.Sprintf(", qwen3_dir=%q, qwen3_model=%s, qwen3_idle=%s",
+			cfg.Qwen3ASRDir, cfg.Qwen3ASRModel, cfg.Qwen3ASRIdleTimeout)
+	}
 	log.Printf(
-		"openwhispr-stt-proxy listening on http://%s (env=%q, elevenlabs_key=%v, openrouter_key=%v, numbers_format=%s, no_verbatim=%v, tag_audio_events=%v, max_keyterms=%d, mai_style=%s)",
+		"openwhispr-stt-proxy listening on http://%s (env=%q, elevenlabs_key=%v, openrouter_key=%v, numbers_format=%s, no_verbatim=%v, tag_audio_events=%v, max_keyterms=%d, mai_style=%s%s)",
 		cfg.ListenAddr,
 		envPath,
 		cfg.ElevenLabsAPIKey != "",
@@ -377,6 +425,7 @@ func main() {
 		cfg.ElevenLabsTagAudioEvents,
 		cfg.ElevenLabsMaxKeyterms,
 		cfg.MAITranscribeStyle,
+		qwen3Summary,
 	)
 
 	srv := &http.Server{
@@ -384,6 +433,19 @@ func main() {
 		Handler:           proxy.routes(),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		<-sigCtx.Done()
+		log.Printf("Shutting down openwhispr-stt-proxy...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+		proxy.Close()
+	}()
+
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
