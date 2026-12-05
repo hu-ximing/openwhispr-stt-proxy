@@ -70,7 +70,7 @@ func TestQwen3ProviderRoutingAndAliases(t *testing.T) {
 		{"qwen3-asr-1.7b", "qwen3-asr", "qwen3", defaultQwen3ASRModel},
 		{"qwen3-asr-0.6b", "qwen3-asr-0.6b", "qwen3", "mlx-community/Qwen3-ASR-0.6B-8bit"},
 		{"mlx-community/Qwen3-ASR-1.7B-8bit", "mlx-community/Qwen3-ASR-1.7B-8bit", "qwen3", "mlx-community/Qwen3-ASR-1.7B-8bit"},
-		{"mai", "microsoft/mai-transcribe-2", "openrouter", ""},
+		{"mai", "microsoft/mai-transcribe-2.5", "openrouter", ""},
 		{"scribe_v3", "scribe_v3", "elevenlabs", ""},
 	}
 

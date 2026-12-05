@@ -138,7 +138,7 @@ func (p *Proxy) handleModels(w http.ResponseWriter, _ *http.Request) {
 		{"id": "scribe_v3", "object": "model", "owned_by": "elevenlabs"},
 		{"id": "scribe_v2", "object": "model", "owned_by": "elevenlabs"},
 		{"id": "mai", "object": "model", "owned_by": "openrouter"},
-		{"id": "microsoft/mai-transcribe-2", "object": "model", "owned_by": "openrouter"},
+		{"id": "microsoft/mai-transcribe-2.5", "object": "model", "owned_by": "openrouter"},
 	}
 	if qwen3PlatformSupported() {
 		models = append(models,

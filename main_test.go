@@ -70,7 +70,7 @@ func TestModelsEndpoint(t *testing.T) {
 	}
 	body := rec.Body.String()
 	if !strings.Contains(body, "scribe_v3") ||
-		!strings.Contains(body, "microsoft/mai-transcribe-2") {
+		!strings.Contains(body, "microsoft/mai-transcribe-2.5") {
 		t.Fatalf("unexpected models body: %s", body)
 	}
 	hasQwen3 := strings.Contains(body, `"id":"qwen3"`) && strings.Contains(body, `"id":"qwen3-asr"`)
@@ -259,7 +259,7 @@ func TestSamePromptNormalizedIdenticallyForElevenLabsAndMAI(t *testing.T) {
 		p := newProxy(cfg, transport)
 
 		body, ct := makeMultipartUpload(t, "clip.wav", []byte("wav-bytes"), map[string]string{
-			"model":  "microsoft/mai-transcribe-2",
+			"model":  "microsoft/mai-transcribe-2.5",
 			"prompt": sharedPrompt,
 		})
 		req := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", body)

@@ -16,7 +16,7 @@ import (
 	"testing"
 )
 
-func TestForwardOpenRouterMAITranscribe2(t *testing.T) {
+func TestForwardOpenRouterMAITranscribe25(t *testing.T) {
 	var capturedURL, capturedAuth string
 	var capturedBody map[string]any
 
@@ -36,7 +36,7 @@ func TestForwardOpenRouterMAITranscribe2(t *testing.T) {
 
 	p := newProxy(testConfig(), transport)
 	body, ct := makeMultipartUpload(t, "clip.wav", []byte("wav-bytes"), map[string]string{
-		"model":  "microsoft/mai-transcribe-2",
+		"model":  "microsoft/mai-transcribe-2.5",
 		"prompt": "OpenWhispr, MAI-Transcribe",
 	})
 
@@ -55,7 +55,7 @@ func TestForwardOpenRouterMAITranscribe2(t *testing.T) {
 	if capturedAuth != "Bearer sk-or-v1-test" {
 		t.Fatalf("auth = %q", capturedAuth)
 	}
-	if capturedBody["model"] != "microsoft/mai-transcribe-2" {
+	if capturedBody["model"] != "microsoft/mai-transcribe-2.5" {
 		t.Fatalf("model = %v", capturedBody["model"])
 	}
 	inputAudio := capturedBody["input_audio"].(map[string]any)
@@ -118,8 +118,8 @@ func TestModelAliasMaiRoutesToOpenRouterSelfHostedMode(t *testing.T) {
 	if capturedAuth != "Bearer sk-or-v1-from-dotenv" {
 		t.Fatalf("auth = %q", capturedAuth)
 	}
-	if capturedModel != "microsoft/mai-transcribe-2" {
-		t.Fatalf("model = %v, want microsoft/mai-transcribe-2", capturedModel)
+	if capturedModel != "microsoft/mai-transcribe-2.5" {
+		t.Fatalf("model = %v, want microsoft/mai-transcribe-2.5", capturedModel)
 	}
 }
 

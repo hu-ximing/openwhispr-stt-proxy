@@ -27,7 +27,7 @@ const (
 )
 
 var modelAliases = map[string]string{
-	"mai":            "microsoft/mai-transcribe-2",
+	"mai":            "microsoft/mai-transcribe-2.5",
 	"qwen3":          "qwen3-asr",
 	"qwen3-asr-1.7b": "qwen3-asr",
 }

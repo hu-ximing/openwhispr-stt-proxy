@@ -50,7 +50,7 @@ func (p *Proxy) forwardOpenRouter(
 	}
 
 	// Model-specific tuning on OpenRouter:
-	// - microsoft/mai-transcribe-2 uses provider.options.azure for phraseList & transcribeStyle.
+	// - microsoft/mai-transcribe-* (e.g. microsoft/mai-transcribe-2.5) uses provider.options.azure for phraseList & transcribeStyle.
 	// - elevenlabs/* on OpenRouter accepts top-level keyterms.
 	if strings.HasPrefix(lowerModel, "microsoft/mai-transcribe") {
 		azureOpts := map[string]any{}

@@ -5,10 +5,10 @@
 ## 代码结构
 
 - `main.go`：HTTP 路由、热加载配置、鉴权（`.env` 优先，请求头兜底；本地 Qwen3-ASR 无需 Key）与通用响应编解码（禁止上游重定向泄漏 Key）
-- `config.go`：环境变量与 `.env` 解析、模型别名（`mai` → `microsoft/mai-transcribe-2`，`qwen3` / `qwen3-asr-1.7b` → `qwen3-asr`）
+- `config.go`：环境变量与 `.env` 解析、模型别名（`mai` → `microsoft/mai-transcribe-2.5`，`qwen3` / `qwen3-asr-1.7b` → `qwen3-asr`）
 - `keyterms.go`：共用词典 `prompt` 清洗（剥离中文繁简偏置前缀、去除控制字符、将 `< > { } [ ] \` 转为空格并合并空白、50 字符 / 5 词限制与去重）
 - `elevenlabs.go`：ElevenLabs Scribe 适配器（`timestamps_granularity=none`、`audio_too_short` 与 `[pause]` 统一归一化为空静音响应，其余错误原样透传）
-- `openrouter.go`：OpenRouter 适配器（`microsoft/mai-transcribe-2` `phraseList` + `transcribeStyle`，`elevenlabs/*` 沿用 ElevenLabs 词数上限）
+- `openrouter.go`：OpenRouter 适配器（`microsoft/mai-transcribe-2.5` `phraseList` + `transcribeStyle`，`elevenlabs/*` 沿用 ElevenLabs 词数上限）
 - `qwen3.go` / `qwen3_worker.py`：本地 Apple Silicon MLX Qwen3-ASR 适配器与内嵌常驻 Python worker（按需懒加载 + 空闲自动卸载）
 - `audio.go`：音频格式识别与 `ffmpeg` 16kHz 单声道 WAV 自动转码
 
@@ -24,9 +24,9 @@
    - 静音容错：`< 100ms` 的 `audio_too_short` 与静音 `"[pause]"` 统一归一化为 HTTP 200 空转写（`text: ""`，`verbose_json` 下同时返回 `words: []`）；其他上游错误（含 keyterms 校验报错）原样透传给 OpenWhispr 以便排查
    - **关于 OpenWhispr v1.12.1 客户端的静音处理限制**：对照官方 `src/helpers/audioManager.js`（`processWithOpenAIAPI`）与 `src/helpers/transcriptionFailureOutcome.js`，在「自托管 / 自定义」听写路径下，即使代理返回 HTTP 200 与空文本，OpenWhispr 仍会抛出 `No text transcribed - ...`（不带 `NO_SPEECH_DETECTED` 错误码）；若客户端开启了 `allowLocalFallback`，会触发本地 Whisper 回退。如需彻底静默忽略，需在客户端侧配合处理（或关闭本地回退）。
 
-2. **OpenRouter**（模型名含 `/`，或别名 `mai` → `microsoft/mai-transcribe-2`）
+2. **OpenRouter**（模型名含 `/`，或别名 `mai` → `microsoft/mai-transcribe-2.5`）
    - 转为 OpenRouter `/api/v1/audio/transcriptions` JSON + base64 `input_audio`
-   - 当模型为 `microsoft/mai-transcribe-2`（或 `mai`）时：
+   - 当模型为 `microsoft/mai-transcribe-2.5`（或 `mai`）时：
      - 自动把清洗后的 `prompt` 映射到 `provider.options.azure.phraseList.phrases`（默认上限 500 词），并设置 `transcribeStyle="clean"`
      - 收到非 WAV 音频（如 OpenWhispr 在自托管模式或历史重新转录时发出的 `audio/webm;codecs=opus` / `audio/webm`）时，自动调用本地 `ffmpeg` 转码为 16kHz 单声道 PCM WAV 再上传
    - 当模型为 `elevenlabs/*` 时，沿用 `ELEVENLABS_MAX_KEYTERMS`（默认 100 词）上限并传入顶层 `keyterms`
@@ -60,10 +60,12 @@ go build -o openwhispr-stt-proxy .
 常用操作：
 
 ```bash
-# 更新代码后重新编译并重启服务
+# 更新代码后重新编译并重载服务（推荐，会刷新 macOS launchd LWCR 的二进制 cdhash）
 ./install-launchd.sh
-# 或手动编译后仅重启服务
-go build -o openwhispr-stt-proxy . && launchctl kickstart -k gui/$(id -u)/com.openwhispr.stt-proxy
+# 或手动 go build 后重载服务（重新编译后不可仅用 kickstart，否则会因 cdhash 变化报 EX_CONFIG 78）
+go build -o openwhispr-stt-proxy . && ./install-launchd.sh --no-build
+# 二进制未变更时，仅重启运行中的服务
+launchctl kickstart -k gui/$(id -u)/com.openwhispr.stt-proxy
 # 预览将生成的 plist（不修改系统）
 ./install-launchd.sh --dry-run
 # 停止并卸载开机自启
