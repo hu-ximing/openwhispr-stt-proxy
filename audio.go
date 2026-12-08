@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -47,15 +49,38 @@ func resolveFFmpegPath(configured string) string {
 		return p
 	}
 	// macOS launchd runs with a minimal PATH that excludes Homebrew directories.
-	for _, candidate := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
+	if runtime.GOOS == "darwin" {
+		for _, candidate := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
 		}
 	}
 	return ""
 }
 
+func isEBMLHeader(data []byte) bool {
+	return len(data) >= 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == 0xDF && data[3] == 0xA3
+}
+
 func transcodeToWAV(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error) {
+	if strings.EqualFold(strings.TrimSpace(inputFormat), "webm") || isEBMLHeader(audioBytes) {
+		wavBytes, err := decodeWebMOpusToWAV(audioBytes)
+		if err == nil {
+			return wavBytes, nil
+		}
+		log.Printf("INFO pure-Go WebM/Opus decode failed (%v); falling back to ffmpeg", err)
+		ffWav, ffErr := transcodeToWAVWithFFmpeg(ctx, ffmpegPath, audioBytes, inputFormat)
+		if ffErr != nil {
+			return nil, fmt.Errorf("pure-Go webm/opus decode failed (%v); ffmpeg fallback failed: %w", err, ffErr)
+		}
+		return ffWav, nil
+	}
+
+	return transcodeToWAVWithFFmpeg(ctx, ffmpegPath, audioBytes, inputFormat)
+}
+
+func transcodeToWAVWithFFmpeg(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error) {
 	bin := resolveFFmpegPath(ffmpegPath)
 	if bin == "" {
 		return nil, errors.New("ffmpeg binary not found")
