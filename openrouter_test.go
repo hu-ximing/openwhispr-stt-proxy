@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -124,7 +123,7 @@ func TestModelAliasMaiRoutesToOpenRouterSelfHostedMode(t *testing.T) {
 }
 
 func TestOpenRouterMAIAutoTranscodesWebMToWAV(t *testing.T) {
-	ffmpegBin := resolveFFmpegPath("")
+	ffmpegBin := findTestFFmpeg()
 	if ffmpegBin == "" {
 		t.Skip("ffmpeg not installed")
 	}
@@ -217,8 +216,8 @@ func TestOpenRouterMAIFallsBackWhenTranscodeFails(t *testing.T) {
 	cfg := testConfig()
 	cfg.OpenRouterAPIKey = "sk-or-v1-test"
 	p := newProxy(cfg, transport)
-	p.toWAV = func(_ context.Context, _ string, _ []byte, _ string) ([]byte, error) {
-		return nil, errors.New("simulated ffmpeg failure")
+	p.toWAV = func(_ []byte, _ string) ([]byte, error) {
+		return nil, errors.New("simulated decode failure")
 	}
 
 	body, ct := makeMultipartUpload(t, "clip.webm", []byte("orig-webm"), map[string]string{

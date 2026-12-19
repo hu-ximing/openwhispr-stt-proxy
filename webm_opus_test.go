@@ -2,19 +2,33 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
 
+func findTestFFmpeg() string {
+	if p, err := exec.LookPath("ffmpeg"); err == nil {
+		return p
+	}
+	if runtime.GOOS == "darwin" {
+		for _, candidate := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
 func generateFFmpegAudio(t testing.TB, args ...string) []byte {
 	t.Helper()
-	ffmpegBin := resolveFFmpegPath("")
+	ffmpegBin := findTestFFmpeg()
 	if ffmpegBin == "" {
 		t.Skip("ffmpeg not installed")
 	}
@@ -30,6 +44,35 @@ func generateFFmpegAudio(t testing.TB, args ...string) []byte {
 		t.Fatalf("read ffmpeg output: %v", err)
 	}
 	return b
+}
+
+func referenceFFmpegToWAV(t testing.TB, inputBytes []byte, ext string) []byte {
+	t.Helper()
+	ffmpegBin := findTestFFmpeg()
+	if ffmpegBin == "" {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "in."+ext)
+	outPath := filepath.Join(dir, "out.wav")
+	if err := os.WriteFile(inPath, inputBytes, 0o600); err != nil {
+		t.Fatalf("write temp input: %v", err)
+	}
+	cmd := exec.Command(
+		ffmpegBin,
+		"-hide_banner", "-loglevel", "error", "-y",
+		"-i", inPath,
+		"-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav",
+		outPath,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ffmpeg reference transcode failed: %v (%s)", err, string(out))
+	}
+	wav, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read ffmpeg wav: %v", err)
+	}
+	return wav
 }
 
 func parseWAVPCM16(t *testing.T, wav []byte) (sampleRate int, channels int, samples []int16) {
@@ -161,10 +204,7 @@ func TestDecodeWebMOpusMatchesFFmpegAcrossModes(t *testing.T) {
 				t.Fatalf("decodeWebMOpusToWAV failed: %v", err)
 			}
 
-			ffWAV, err := transcodeToWAVWithFFmpeg(context.Background(), "", webmBytes, "webm")
-			if err != nil {
-				t.Fatalf("ffmpeg reference transcode failed: %v", err)
-			}
+			ffWAV := referenceFFmpegToWAV(t, webmBytes, "webm")
 
 			// Verify strict 44-byte WAV header integrity on pure-Go output.
 			if len(pureWAV) < wavHeaderBytes {
@@ -217,10 +257,9 @@ func TestTranscodeToWAVUsesPureGoWithoutFFmpeg(t *testing.T) {
 		"-ac", "1", "-c:a", "libopus", "-b:a", "48k", "-f", "webm",
 	)
 
-	// Point ffmpegPath to a nonexistent binary; pure-Go path must succeed without touching ffmpeg.
-	wavBytes, err := transcodeToWAV(context.Background(), "/nonexistent/ffmpeg-binary", webmBytes, "webm")
+	wavBytes, err := transcodeToWAV(webmBytes, "webm")
 	if err != nil {
-		t.Fatalf("transcodeToWAV failed without ffmpeg: %v", err)
+		t.Fatalf("transcodeToWAV failed: %v", err)
 	}
 	sr, ch, pcm := parseWAVPCM16(t, wavBytes)
 	if sr != 16000 || ch != 1 || len(pcm) < 4000 {
@@ -228,25 +267,19 @@ func TestTranscodeToWAVUsesPureGoWithoutFFmpeg(t *testing.T) {
 	}
 }
 
-func TestTranscodeToWAVFallsBackToFFmpegForNonOpusEBML(t *testing.T) {
-	// Generate an EBML/Matroska container with FLAC audio (not Opus) to verify graceful fallback to ffmpeg.
+func TestTranscodeToWAVRejectsUnsupportedFormats(t *testing.T) {
+	if _, err := transcodeToWAV([]byte("fake-mp3-data"), "mp3"); err == nil {
+		t.Fatalf("expected error for unsupported non-WebM format")
+	}
+
+	// Generate an EBML/Matroska container with FLAC audio (not Opus) and verify it is rejected cleanly.
 	mkvFlac := generateFFmpegAudio(
 		t,
 		"-f", "lavfi", "-i", "sine=frequency=440:duration=0.3",
 		"-ac", "1", "-c:a", "flac", "-f", "matroska",
 	)
-
-	if _, err := decodeWebMOpusToWAV(mkvFlac); err == nil {
+	if _, err := transcodeToWAV(mkvFlac, "webm"); err == nil {
 		t.Fatalf("expected pure-Go Opus decoder to reject non-Opus Matroska container")
-	}
-
-	wavBytes, err := transcodeToWAV(context.Background(), "", mkvFlac, "webm")
-	if err != nil {
-		t.Fatalf("expected ffmpeg fallback to succeed for non-Opus EBML: %v", err)
-	}
-	sr, ch, pcm := parseWAVPCM16(t, wavBytes)
-	if sr != 16000 || ch != 1 || len(pcm) < 4000 {
-		t.Fatalf("unexpected fallback wav: %dHz %dch %d samples", sr, ch, len(pcm))
 	}
 }
 

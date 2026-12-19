@@ -405,10 +405,10 @@ func (p *Proxy) forwardQwen3(
 	// decode Chromium WebM/Opus). Convert any non-WAV audio to 16kHz mono PCM16 WAV.
 	if audioFormat != "wav" {
 		if p.toWAV == nil {
-			return transcriptionResult{}, 0, "", fmt.Errorf("cannot decode %s audio without ffmpeg transcoder", audioFormat)
+			return transcriptionResult{}, 0, "", fmt.Errorf("cannot decode %s audio to wav: no transcoder configured", audioFormat)
 		}
 		started := time.Now()
-		wavBytes, err := p.toWAV(r.Context(), cfg.FFmpegPath, audioBytes, audioFormat)
+		wavBytes, err := p.toWAV(audioBytes, audioFormat)
 		if err != nil {
 			return transcriptionResult{}, 0, "", fmt.Errorf("transcode %s to wav for qwen3-asr: %w", audioFormat, err)
 		}

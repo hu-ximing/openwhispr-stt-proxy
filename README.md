@@ -10,7 +10,7 @@
 - `elevenlabs.go`：ElevenLabs Scribe 适配器（`timestamps_granularity=none`、`audio_too_short` 与 `[pause]` 统一归一化为空静音响应，其余错误原样透传）
 - `openrouter.go`：OpenRouter 适配器（`microsoft/mai-transcribe-2.5` `phraseList` + `transcribeStyle`，`elevenlabs/*` 沿用 ElevenLabs 词数上限）
 - `qwen3.go` / `qwen3_worker.py`：本地 Apple Silicon MLX Qwen3-ASR 适配器与内嵌常驻 Python worker（按需懒加载 + 空闲自动卸载）
-- `audio.go` / `webm_opus.go`：音频格式识别、纯 Go 进程内 WebM/Opus 解码（直接输出 16kHz 单声道 PCM WAV，零 CGO，Windows/macOS 免装 `ffmpeg` 即可处理 WebM/Opus）与 `ffmpeg` 自动回退转码
+- `audio.go` / `webm_opus.go`：音频格式识别与纯 Go 进程内 WebM/Opus 解码（直接输出 16kHz 单声道 PCM WAV，零 CGO，Windows/macOS 无需外部 `ffmpeg`）
 
 ## 自动路由规则
 
@@ -28,7 +28,7 @@
    - 转为 OpenRouter `/api/v1/audio/transcriptions` JSON + base64 `input_audio`
    - 当模型为 `microsoft/mai-transcribe-2.5`（或 `mai`）时：
      - 自动把清洗后的 `prompt` 映射到 `provider.options.azure.phraseList.phrases`（默认上限 500 词），并设置 `transcribeStyle="clean"`
-     - 收到非 WAV 音频（如 OpenWhispr 在自托管模式或历史重新转录时发出的 `audio/webm;codecs=opus` / `audio/webm`）时，优先走纯 Go 进程内 WebM/Opus 解码为 16kHz 单声道 PCM WAV（~2–5ms，无需外部 `ffmpeg`），其他格式或异常时自动回退本地 `ffmpeg`
+     - 收到 WebM/Opus 音频（如 OpenWhispr 在自托管模式或历史重新转录时发出的 `audio/webm;codecs=opus` / `audio/webm`）时，走纯 Go 进程内解码为 16kHz 单声道 PCM WAV（~2–5ms，无需外部 `ffmpeg`）
    - 当模型为 `elevenlabs/*` 时，沿用 `ELEVENLABS_MAX_KEYTERMS`（默认 100 词）上限并传入顶层 `keyterms`
 
 3. **本地 Qwen3-ASR (MLX)**（模型名为 `qwen3-asr`、别名 `qwen3` / `qwen3-asr-1.7b`，或 `qwen3-asr-0.6b`、`mlx-community/Qwen3-ASR-*`）
@@ -36,7 +36,7 @@
    - 默认使用 `mlx-community/Qwen3-ASR-1.7B-8bit`（原生支持 MLX 8-bit 量化与 `bf16` 权重），运行于 `~/.gemini/antigravity/scratch/qwen3-asr` 内的 `.venv`、`models/` 与 `hf_cache`（可在 `.env` 中通过 `QWEN3_ASR_DIR` / `QWEN3_ASR_MODEL` 覆盖）
    - **按需懒加载 + 空闲自动卸载**：首次请求时启动内嵌常驻 Python worker，后续请求直接复用已加载权重；默认空闲 `10m`（`QWEN3_ASR_IDLE_TIMEOUT`）后自动退出释放内存（填 `0` 可常驻不卸载）；单次转写超时默认 `60s`（`QWEN3_ASR_TIMEOUT`），超时自动中止并重置 worker 防止客户端卡死
    - `install-launchd.sh` 生成的 LaunchAgent 已启用 `ProcessType=Interactive`，避免 macOS 后台 daemon 策略对 MLX Metal GPU 降频节流
-   - 收到非 WAV 音频（如 WebM/Opus）时优先走纯 Go 进程内解码为 16kHz 单声道 PCM WAV（其他格式自动回退本地 `ffmpeg`）；`< 100ms` 音频返回空转写
+   - 收到 WebM/Opus 音频时走纯 Go 进程内解码为 16kHz 单声道 PCM WAV；`< 100ms` 音频返回空转写
    - 自动将清洗后的 `prompt` 转为 Qwen3-ASR 系统提示词 `Vocabulary: ...`（默认上限 `QWEN3_ASR_MAX_KEYTERMS=100`）；语言默认自动检测（可在 `.env` 中通过 `QWEN3_ASR_LANGUAGE` 指定，如 `zh`）
 
 ## 编译与运行
@@ -70,4 +70,31 @@ launchctl kickstart -k gui/$(id -u)/com.openwhispr.stt-proxy
 ./install-launchd.sh --dry-run
 # 停止并卸载开机自启
 ./install-launchd.sh --uninstall
+```
+
+### Windows 开机自启（任务计划程序）
+
+在 Windows 上克隆项目后，直接用 PowerShell（`pwsh` 7+ 或系统自带 Windows PowerShell 5.1，**无需管理员权限**）运行脚本，即可自动编译无黑窗后台二进制 `openwhispr-stt-proxy.exe`、注册当前用户的登录自启计划任务（`OpenWhisprSttProxy`）并立即启动：
+
+```powershell
+pwsh .\install-windows.ps1
+# 若系统执行策略阻止运行本地脚本，可改为：
+pwsh -ExecutionPolicy Bypass -File .\install-windows.ps1
+```
+
+常用操作：
+
+```powershell
+# 更新代码后重新编译并重启服务（会自动先停掉旧进程，避免 Windows 占用 exe 导致编译失败）
+pwsh .\install-windows.ps1
+# 跳过编译，仅重新注册并启动已有二进制
+pwsh .\install-windows.ps1 -NoBuild
+# 预览将注册的任务配置（不修改系统）
+pwsh .\install-windows.ps1 -DryRun
+# 查看状态 / 重启 / 实时查看日志
+Get-ScheduledTask -TaskName 'OpenWhisprSttProxy' | Select-Object TaskName, State
+Stop-ScheduledTask -TaskName 'OpenWhisprSttProxy'; Start-ScheduledTask -TaskName 'OpenWhisprSttProxy'
+Get-Content -Path "$env:LOCALAPPDATA\openwhispr-stt-proxy\openwhispr-stt-proxy.log" -Tail 50 -Wait
+# 停止并卸载开机自启
+pwsh .\install-windows.ps1 -Uninstall
 ```

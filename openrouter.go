@@ -25,7 +25,7 @@ func (p *Proxy) forwardOpenRouter(
 	// Convert any non-WAV audio to 16kHz mono PCM WAV first.
 	if strings.HasPrefix(lowerModel, "microsoft/mai-transcribe") && audioFormat != "wav" && p.toWAV != nil {
 		started := time.Now()
-		wavBytes, err := p.toWAV(r.Context(), cfg.FFmpegPath, audioBytes, audioFormat)
+		wavBytes, err := p.toWAV(audioBytes, audioFormat)
 		if err != nil {
 			log.Printf(
 				"WARN WAV transcode failed for %s (%s, %d bytes), falling back to original: %v",

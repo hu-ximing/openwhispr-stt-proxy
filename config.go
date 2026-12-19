@@ -55,7 +55,6 @@ type Config struct {
 	OpenRouterSTTURL   string
 	OpenRouterAPIKey   string
 	MAITranscribeStyle string
-	FFmpegPath         string
 
 	Qwen3ASRDir         string
 	Qwen3ASRModel       string
@@ -85,7 +84,7 @@ func expandHomePath(p string) string {
 	if trimmed == "~" {
 		return home
 	}
-	if strings.HasPrefix(trimmed, "~/") {
+	if strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
 		return filepath.Join(home, trimmed[2:])
 	}
 	return trimmed
@@ -256,7 +255,6 @@ func loadConfigWithDotEnv(envPath string) Config {
 		OpenRouterSTTURL:   strOrDefault("OPENROUTER_STT_URL", defaultOpenRouterURL),
 		OpenRouterAPIKey:   optStrOrDefault("OPENROUTER_API_KEY", ""),
 		MAITranscribeStyle: optStrOrDefault("MAI_TRANSCRIBE_STYLE", "clean"),
-		FFmpegPath:         optStrOrDefault("FFMPEG_PATH", ""),
 
 		Qwen3ASRDir:         expandHomePath(strOrDefault("QWEN3_ASR_DIR", defaultQwen3ASRDir())),
 		Qwen3ASRModel:       strOrDefault("QWEN3_ASR_MODEL", defaultQwen3ASRModel),

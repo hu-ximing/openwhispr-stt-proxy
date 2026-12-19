@@ -356,3 +356,73 @@ func TestLogKeytermsIfChanged(t *testing.T) {
 		t.Fatalf("unexpected log: %q", buf.String())
 	}
 }
+
+func TestConfigureLogging(t *testing.T) {
+	origOut := log.Writer()
+	defer log.SetOutput(origOut)
+
+	t.Run("empty_keeps_existing_output", func(t *testing.T) {
+		t.Setenv("LOG_FILE", "")
+		var buf bytes.Buffer
+		log.SetOutput(&buf)
+
+		cleanup, err := configureLogging("")
+		if err != nil {
+			t.Fatalf("configureLogging empty failed: %v", err)
+		}
+		defer cleanup()
+
+		log.Print("stay-stderr")
+		if !strings.Contains(buf.String(), "stay-stderr") {
+			t.Fatalf("expected existing writer to remain active, got %q", buf.String())
+		}
+	})
+
+	t.Run("flag_creates_dir_and_appends", func(t *testing.T) {
+		t.Setenv("LOG_FILE", "")
+		logPath := filepath.Join(t.TempDir(), "nested", "proxy.log")
+
+		cleanup1, err := configureLogging(logPath)
+		if err != nil {
+			t.Fatalf("first configureLogging failed: %v", err)
+		}
+		log.Print("first-line")
+		cleanup1()
+
+		cleanup2, err := configureLogging(logPath)
+		if err != nil {
+			t.Fatalf("second configureLogging failed: %v", err)
+		}
+		log.Print("second-line")
+		cleanup2()
+
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read log file: %v", err)
+		}
+		content := string(raw)
+		if !strings.Contains(content, "first-line") || !strings.Contains(content, "second-line") {
+			t.Fatalf("expected both appended lines, got %q", content)
+		}
+	})
+
+	t.Run("env_fallback", func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "env.log")
+		t.Setenv("LOG_FILE", logPath)
+
+		cleanup, err := configureLogging("")
+		if err != nil {
+			t.Fatalf("configureLogging env fallback failed: %v", err)
+		}
+		log.Print("from-env-log")
+		cleanup()
+
+		raw, err := os.ReadFile(logPath)
+		if err != nil {
+			t.Fatalf("read env log file: %v", err)
+		}
+		if !strings.Contains(string(raw), "from-env-log") {
+			t.Fatalf("expected log line in env log file, got %q", string(raw))
+		}
+	})
+}

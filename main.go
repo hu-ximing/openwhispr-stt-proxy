@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -25,7 +27,7 @@ type Proxy struct {
 	keytermsMu   sync.Mutex
 	lastKeyterms string
 	client       *http.Client
-	toWAV        func(ctx context.Context, ffmpegPath string, audioBytes []byte, inputFormat string) ([]byte, error)
+	toWAV        func(audioBytes []byte, inputFormat string) ([]byte, error)
 	qwen3        *qwen3WorkerManager
 }
 
@@ -403,7 +405,40 @@ func escapeQuotes(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
 }
 
+func configureLogging(logFilePath string) (func(), error) {
+	path := strings.TrimSpace(logFilePath)
+	if path == "" {
+		path = strings.TrimSpace(os.Getenv("LOG_FILE"))
+	}
+	if path == "" {
+		return func() {}, nil
+	}
+	path = expandHomePath(path)
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create log dir %s: %w", dir, err)
+		}
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open log file %s: %w", path, err)
+	}
+	log.SetOutput(f)
+	return func() {
+		_ = f.Close()
+	}, nil
+}
+
 func main() {
+	logFileFlag := flag.String("log-file", "", "append log output to file instead of stderr (or set LOG_FILE)")
+	flag.Parse()
+
+	closeLog, err := configureLogging(*logFileFlag)
+	if err != nil {
+		log.Fatalf("configure logging: %v", err)
+	}
+	defer closeLog()
+
 	envPath := findEnvFile()
 	proxy := newProxyWithEnvFile(envPath, nil)
 	defer proxy.Close()

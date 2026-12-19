@@ -165,7 +165,7 @@ func TestQwen3AutoTranscodesNonWAVAudio(t *testing.T) {
 	defer p.Close()
 
 	transcodeCalled := false
-	p.toWAV = func(_ context.Context, _ string, audioBytes []byte, inputFormat string) ([]byte, error) {
+	p.toWAV = func(audioBytes []byte, inputFormat string) ([]byte, error) {
 		transcodeCalled = true
 		if inputFormat != "webm" || string(audioBytes) != "raw-webm-opus" {
 			t.Fatalf("unexpected transcode input: format=%q bytes=%q", inputFormat, string(audioBytes))
@@ -369,7 +369,7 @@ func TestQwen3RejectedOnUnsupportedPlatform(t *testing.T) {
 	defer p.Close()
 
 	transcodeCalled := false
-	p.toWAV = func(_ context.Context, _ string, _ []byte, _ string) ([]byte, error) {
+	p.toWAV = func(_ []byte, _ string) ([]byte, error) {
 		transcodeCalled = true
 		return nil, nil
 	}
@@ -387,7 +387,7 @@ func TestQwen3RejectedOnUnsupportedPlatform(t *testing.T) {
 		t.Fatalf("unexpected /v1/models on unsupported platform: status=%d body=%s", mRec.Code, mRec.Body.String())
 	}
 
-	// Transcription request with qwen3 should fail fast with 400 before ffmpeg or worker startup.
+	// Transcription request with qwen3 should fail fast with 400 before transcoding or worker startup.
 	body, ct := makeMultipartUpload(t, "recording.webm", []byte("raw-webm"), map[string]string{
 		"model": "qwen3",
 	})
@@ -403,7 +403,7 @@ func TestQwen3RejectedOnUnsupportedPlatform(t *testing.T) {
 		t.Fatalf("unexpected error body: %s", rec.Body.String())
 	}
 	if transcodeCalled {
-		t.Fatalf("expected ffmpeg transcoding not to run on unsupported platform")
+		t.Fatalf("expected audio transcoding not to run on unsupported platform")
 	}
 	if workerStarted {
 		t.Fatalf("expected qwen3 worker not to start on unsupported platform")
